@@ -14,6 +14,7 @@ The tool reads layout information from the first page of each PDF, identifies th
 
 - **Intelligent title detection** — Uses PDF text font size and coordinate information to locate the largest prominent text on the first page as the paper title.
 - **Recursive batch processing** — Scans an entire folder and its subfolders to process all PDF files in one run.
+- **Single-file support** — In the GUI you can click **Add Files** to pick one or more PDFs, drag PDFs straight into the window, or paste a path and press Enter. The CLI accepts a single PDF file path as well (quoted paths work too).
 - **GUI and command-line modes** — Provides both a graphical user interface and a command-line interface for different usage scenarios.
 - **Parallel processing** — Uses Java parallel streams to improve performance when processing large collections of papers.
 - **Safer renaming workflow** — In GUI mode, you can preview the proposed rename results before confirming the operation, reducing the risk of accidental changes. PDFs whose file names already match the detected title are marked as unchanged and remain unchecked by default.
@@ -63,13 +64,17 @@ Run the GUI version with:
 
 ```bash
 java -jar PdfAutoRenameTools_GUI.jar
+# You can also pass the PDF file or folder to process directly
+java -jar PdfAutoRenameTools_GUI.jar "D:\Papers\some-paper.pdf"
 ```
 
-After the graphical interface opens:
+After the graphical interface opens, you can pick what to process in any of these ways:
 
-1. Click **Select Folder** to choose the directory that contains PDF files.
-2. Click **Scan PDF** to automatically detect the paper title for each PDF. The table will display each mapping from the original file name to the proposed new file name.
-3. After confirming that the preview results are correct, click **Confirm Rename** to perform the batch rename operation.
+1. Click **Add Files** to select one or more PDF files (fastest when you only need to rename a single file).
+2. Click **Select Folder** to process a whole directory, then click **Scan PDF**.
+3. Drag PDF files or a folder **straight into the window**, or paste a path into the path box and press Enter (processing starts immediately).
+
+The table shows the mapping from the original file name to the proposed new file name. Click **Confirm Rename** once the preview looks right.
 
 The table uses colors to show status:
 
@@ -77,21 +82,26 @@ The table uses colors to show status:
 - Red: the file failed or was skipped.
 - Gray: no change needed (the file name already matches the detected title; unchecked by default).
 
+> The window title includes a build timestamp (for example `PDF Auto Rename Tools (build 12-07 22:09)`), which helps confirm that you are running the latest build.
+
 ### Option 2: Command Line
 
-Run the command-line version with a target directory path:
+Run the command-line version with a target file or directory:
 
 ```bash
-java -jar PdfAutoRenameTools.jar <directory-name>
+java -jar PdfAutoRenameTools.jar <pdf-file-or-directory> [more-paths...]
 ```
 
-The program recursively scans all PDF files under the specified directory and renames them according to the detected title from the first page.
-
-Example:
+A directory is scanned recursively and every PDF under it is processed; a single PDF file path renames only that file. Multiple paths can be passed in one run, and quoted paths (as produced by Windows' "Copy as path") are accepted directly.
 
 ```bash
+# Rename a single file
+java -jar PdfAutoRenameTools.jar "D:\Papers\2401.08392.pdf"
+# Process a whole directory
 java -jar PdfAutoRenameTools.jar D:\Papers
 ```
+
+Files whose names already match the detected title are left untouched.
 
 ## How It Works
 

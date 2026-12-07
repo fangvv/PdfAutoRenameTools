@@ -28,7 +28,7 @@ public class GetPaperName
     }
 
     public static void changeName(final String input_file_name) {
-        if (!input_file_name.endsWith(".pdf")) {
+        if (!input_file_name.toLowerCase().endsWith(".pdf")) {
             return;
         }
         final String output_File_name = GetTitleOfPDF(input_file_name);
@@ -50,12 +50,16 @@ public class GetPaperName
         File mm = new File(c + File.separator + target);
         try {
             int number = 1;
-            while (!f.renameTo(mm)) {
+            while (!isSameFile(f, mm) && !f.renameTo(mm)) {
                 mm = new File(c + File.separator + base + "_" + number + ext);
                 if (++number > 10) {
                     System.err.println("rename failed (too many conflicts): " + f.getAbsolutePath());
                     return null;
                 }
+            }
+            if (isSameFile(f, mm)) {
+                // 目标名（含 _N 回退名）就是文件自身：已处于去重后的名字，无需改名
+                return mm.getName();
             }
         } catch (Exception e) {
             System.err.println("rename error: " + f.getAbsolutePath() + "\t" + e);
@@ -63,6 +67,14 @@ public class GetPaperName
         }
         System.out.println("rename:" + f.getAbsolutePath() + "\tto\t" + mm.getAbsolutePath());
         return mm.getName();
+    }
+
+    private static boolean isSameFile(final File a, final File b) {
+        try {
+            return a.getCanonicalPath().equalsIgnoreCase(b.getCanonicalPath());
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static String clean_file_name(String input) {

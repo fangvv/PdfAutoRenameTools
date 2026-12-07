@@ -5,6 +5,7 @@ import javax.swing.filechooser.*;
 import javax.swing.plaf.basic.BasicButtonUI;
 import javax.swing.table.*;
 import java.awt.*;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.event.*;
 import java.io.*;
 import java.util.*;
@@ -16,11 +17,13 @@ public class GuiMain extends JFrame {
     private JTextField dirField;
     private JTable table;
     private DefaultTableModel tableModel;
-    private JButton selectBtn, scanBtn, renameBtn, selectAllBtn, deselectAllBtn;
+    private JButton selectBtn, addFilesBtn, scanBtn, renameBtn, selectAllBtn, deselectAllBtn;
     private JLabel statusLabel;
     private JProgressBar progressBar;
     private final List<File> pdfFiles = new ArrayList<>();
     private String selectedDir = "";
+    /** 后台扫描/重命名进行中。存在并发 worker 时表格行与 pdfFiles 会错位，必须挡住。 */
+    private boolean processing = false;
 
     private static final String[] COLUMNS = {"✓", "序号", "原文件名", "新文件名", "状态"};
     private static final int COL_CHECK = 0;
@@ -48,7 +51,7 @@ public class GuiMain extends JFrame {
     private static final Color SELECTION = new Color(0xD2E3FC);
 
     public GuiMain() {
-        setTitle("PDF Auto Rename Tools");
+        setTitle("PDF Auto Rename Tools" + buildTag());
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1080, 700);
         setMinimumSize(new Dimension(820, 480));
@@ -56,6 +59,23 @@ public class GuiMain extends JFrame {
         Logger.getLogger("org.apache.pdfbox").setLevel(Level.OFF);
         getContentPane().setBackground(BG);
         initUI();
+    }
+
+    /** 在窗口标题追加 jar 构建时间，便于确认当前运行的是哪个版本。 */
+    private static String buildTag() {
+        try {
+            java.security.CodeSource cs = GuiMain.class.getProtectionDomain().getCodeSource();
+            if (cs != null && cs.getLocation() != null) {
+                File loc = new File(cs.getLocation().toURI());
+                if (loc.isFile()) {
+                    String ts = new java.text.SimpleDateFormat("MM-dd HH:mm")
+                            .format(new java.util.Date(loc.lastModified()));
+                    return " (build " + ts + ")";
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private void initUI() {
@@ -69,11 +89,26 @@ public class GuiMain extends JFrame {
         setContentPane(content);
 
         selectBtn.addActionListener(e -> selectFolder());
+        addFilesBtn.addActionListener(e -> addFiles());
         scanBtn.addActionListener(e -> scanPDFs());
         renameBtn.addActionListener(e -> doRename());
         selectAllBtn.addActionListener(e -> toggleAll(true));
         deselectAllBtn.addActionListener(e -> toggleAll(false));
         dirField.addActionListener(e -> commitTypedDir());
+
+        enableDropTargets();
+    }
+
+    /** 允许把 PDF 文件或文件夹直接拖进窗口处理。 */
+    private void enableDropTargets() {
+        FileDropHandler drop = new FileDropHandler();
+        setTransferHandler(drop);
+        dirField.setTransferHandler(drop);
+        table.setTransferHandler(drop);
+        Container content = getContentPane();
+        if (content instanceof JComponent) {
+            ((JComponent) content).setTransferHandler(drop);
+        }
     }
 
     private JPanel buildHeader() {
@@ -101,13 +136,18 @@ public class GuiMain extends JFrame {
         dirField.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
         dirField.setForeground(TEXT);
         dirField.setMargin(new Insets(9, 11, 9, 11));
-        dirField.setToolTipText("点击「选择文件夹」或直接粘贴路径后回车");
+        dirField.setToolTipText("点击「选择文件夹」或「添加文件」，也可直接把 PDF 拖进窗口，或粘贴文件夹 / PDF 文件路径后回车");
         dirField.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER),
                 BorderFactory.createEmptyBorder(3, 5, 3, 5)));
         selectBtn = makeButton("选择文件夹", ACCENT, Color.WHITE);
+        addFilesBtn = makeButton("添加文件", new Color(0x5F6368), Color.WHITE);
+        JPanel inputBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        inputBtns.setOpaque(false);
+        inputBtns.add(selectBtn);
+        inputBtns.add(addFilesBtn);
         folderRow.add(dirField, BorderLayout.CENTER);
-        folderRow.add(selectBtn, BorderLayout.EAST);
+        folderRow.add(inputBtns, BorderLayout.EAST);
 
         JPanel header = new JPanel(new BorderLayout(0, 10));
         header.setOpaque(false);
@@ -214,7 +254,7 @@ public class GuiMain extends JFrame {
         btnPanel.add(scanBtn);
         btnPanel.add(renameBtn);
 
-        statusLabel = new JLabel("请先选择包含 PDF 的文件夹");
+        statusLabel = new JLabel("请选择文件夹、点击「添加文件」，或直接把 PDF 拖进窗口");
         statusLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
         statusLabel.setForeground(MUTED);
 
@@ -287,6 +327,41 @@ public class GuiMain extends JFrame {
                 Math.round(a.getBlue() * ia + b.getBlue() * ratio));
     }
 
+    // ---------- 拖放：把 PDF 文件 / 文件夹拖进窗口 ----------
+    private class FileDropHandler extends TransferHandler {
+        @Override
+        public boolean canImport(TransferSupport support) {
+            return support.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
+        }
+
+        @Override
+        public boolean importData(TransferSupport support) {
+            if (!canImport(support)) {
+                return false;
+            }
+            try {
+                Object data = support.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+                final List<String> paths = new ArrayList<>();
+                if (data instanceof List) {
+                    for (Object item : (List<?>) data) {
+                        if (item instanceof File) {
+                            paths.add(((File) item).getAbsolutePath());
+                        }
+                    }
+                }
+                if (paths.isEmpty()) {
+                    setStatus("拖入的内容无法识别", ERR);
+                    return false;
+                }
+                openPaths(paths);
+                return true;
+            } catch (Exception e) {
+                setStatus("拖入的内容无法识别：" + e.getMessage(), ERR);
+                return false;
+            }
+        }
+    }
+
     // ---------- 渲染器：斑马纹 + 状态色 ----------
     private class StatusRenderer extends DefaultTableCellRenderer {
         @Override
@@ -354,18 +429,66 @@ public class GuiMain extends JFrame {
     }
 
     private void commitTypedDir() {
-        String path = dirField.getText().trim();
-        File dir = new File(path);
+        String path = normalizePath(dirField.getText());
         if (path.isEmpty()) {
-            setStatus("请输入文件夹路径", MUTED);
+            setStatus("请输入文件夹或 PDF 文件路径", MUTED);
             return;
         }
-        if (!dir.isDirectory()) {
-            setStatus("路径无效，请选择一个存在的文件夹", ERR);
-            JOptionPane.showMessageDialog(this, "该路径不是一个存在的文件夹", "提示", JOptionPane.WARNING_MESSAGE);
+        openPaths(Collections.singletonList(path));
+    }
+
+    /**
+     * 统一处理一组路径（命令行参数、拖放、粘贴）：文件夹则选中并扫描，PDF 文件则直接加入列表。
+     * 命令行 / 拖放 / 右键「用本工具打开」都走这里，避免传了路径却什么都不做。
+     */
+    private void openPaths(final List<String> raws) {
+        if (processing) {
+            setStatus("正在处理，请稍候再添加文件", MUTED);
             return;
         }
-        selectDir(dir);
+        String dir = null;
+        final List<File> files = new ArrayList<>();
+        final List<String> bad = new ArrayList<>();
+        for (String raw : raws) {
+            String path = normalizePath(raw);
+            if (path.isEmpty()) {
+                continue;
+            }
+            File f = new File(path);
+            if (f.isDirectory()) {
+                if (dir == null) {
+                    dir = f.getAbsolutePath();
+                }
+            } else if (f.isFile()) {
+                if (f.getName().toLowerCase().endsWith(".pdf")) {
+                    files.add(f);
+                } else {
+                    bad.add(f.getName() + "（不是 PDF 文件）");
+                }
+            } else {
+                bad.add(path + "（路径不存在）");
+            }
+        }
+
+        if (dir != null) {
+            selectDir(new File(dir));
+            scanPDFs(files);
+        } else if (!files.isEmpty()) {
+            addFilesFromList(files);
+        }
+
+        if (!bad.isEmpty()) {
+            setStatus("有 " + bad.size() + " 个路径无法识别", ERR);
+            JOptionPane.showMessageDialog(this, "以下路径无法识别：\n" + String.join("\n", bad),
+                    "提示", JOptionPane.WARNING_MESSAGE);
+        } else if (dir == null && files.isEmpty()) {
+            setStatus("没有找到 PDF 文件", ERR);
+        }
+    }
+
+    /** 规范化用户输入或命令行传入的路径（实现见 Main.normalizePath）。 */
+    private static String normalizePath(String raw) {
+        return Main.normalizePath(raw);
     }
 
     private void selectDir(File dir) {
@@ -377,46 +500,143 @@ public class GuiMain extends JFrame {
         setStatus("已选择文件夹，点击「扫描 PDF」开始", MUTED);
     }
 
+    private void addFiles() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setMultiSelectionEnabled(true);
+        chooser.setDialogTitle("选择一个或多个 PDF 文件");
+        chooser.setFileFilter(new FileNameExtensionFilter("PDF 文件 (*.pdf)", "pdf"));
+        chooser.setAcceptAllFileFilterUsed(false);
+        if (!selectedDir.isEmpty()) {
+            chooser.setCurrentDirectory(new File(selectedDir));
+        }
+        if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            addFilesFromList(Arrays.asList(chooser.getSelectedFiles()));
+        }
+    }
+
+    /** 把选中的 PDF 文件加入待处理列表（按绝对路径去重），统一走 processPdfFiles 提取标题。 */
+    private void addFilesFromList(final List<File> picked) {
+        if (processing) {
+            setStatus("正在处理，请稍候再添加文件", MUTED);
+            return;
+        }
+        final List<File> fresh = new ArrayList<>();
+        final List<String> rejected = new ArrayList<>();
+        for (File f : picked) {
+            if (f == null) {
+                continue;
+            }
+            if (!f.isFile()) {
+                rejected.add(f.getName() + "（不存在或不是文件）");
+            } else if (!f.getName().toLowerCase().endsWith(".pdf")) {
+                rejected.add(f.getName() + "（不是 PDF 文件）");
+            } else if (containsFile(f)) {
+                rejected.add(f.getName() + "（已在列表中）");
+            } else {
+                fresh.add(f);
+            }
+        }
+        if (fresh.isEmpty()) {
+            setStatus("没有可添加的新 PDF 文件", ERR);
+            if (!rejected.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "没有可添加的文件：\n" + String.join("\n", rejected),
+                        "提示", JOptionPane.WARNING_MESSAGE);
+            }
+            return;
+        }
+        processPdfFiles(fresh);
+        if (!rejected.isEmpty()) {
+            setStatus("已添加 " + fresh.size() + " 个，忽略 " + rejected.size() + " 个：" + rejected.get(0), MUTED);
+        }
+    }
+
+    private boolean containsFile(File f) {
+        String path = f.getAbsolutePath();
+        for (File exist : pdfFiles) {
+            if (exist.getAbsolutePath().equalsIgnoreCase(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void scanPDFs() {
+        scanPDFs(Collections.emptyList());
+    }
+
+    /**
+     * 扫描 selectedDir 下的 PDF；扫描完成后再追加 extra 中的文件。
+     * 额外文件必须等第一个 worker 结束再处理，否则两个 worker 并发写表格会与 pdfFiles 错位。
+     */
+    private void scanPDFs(final List<File> extra) {
         if (selectedDir.isEmpty()) return;
 
+        final List<File> found = new ArrayList<>();
+        for (String f : utils.GetDirFiles(selectedDir)) {
+            if (f.toLowerCase().endsWith(".pdf")) {
+                found.add(new File(f));
+            }
+        }
         tableModel.setRowCount(0);
         pdfFiles.clear();
+        setWorking(false);
+        Runnable then = () -> {
+            if (!extra.isEmpty()) {
+                addFilesFromList(extra);
+            }
+        };
+        if (found.isEmpty()) {
+            setStatus("该文件夹下没有找到 PDF 文件：" + selectedDir, ERR);
+            then.run();
+            return;
+        }
+        processPdfFiles(found, then);
+    }
+
+    /** 后台提取标题并追加到表格（扫描文件夹与添加文件共用）。 */
+    private void processPdfFiles(final List<File> files) {
+        processPdfFiles(files, null);
+    }
+
+    /** 同上；onDone 在该批文件全部入表后执行（用于串行化后续批次）。 */
+    private void processPdfFiles(final List<File> files, final Runnable onDone) {
+        if (files.isEmpty()) {
+            if (onDone != null) {
+                onDone.run();
+            }
+            return;
+        }
         setWorking(true);
         setStatus("正在扫描...", MUTED);
         progressBar.setIndeterminate(true);
 
         new SwingWorker<Void, Object[]>() {
-            final List<File> found = new ArrayList<>();
+            final List<File> scanned = new ArrayList<>();
 
             @Override
             protected Void doInBackground() {
-                List<String> files = utils.GetDirFiles(selectedDir);
-                for (String f : files) {
-                    if (f.toLowerCase().endsWith(".pdf")) {
-                        File pdfFile = new File(f);
-                        found.add(pdfFile);
-                        String title = Main.GetTitleOfPDF(pdfFile.getAbsolutePath());
-                        String newName;
-                        String status;
-                        boolean checked;
-                        if (isRenameable(title)) {
-                            newName = title + ".pdf";
-                            if (pdfFile.getName().equalsIgnoreCase(newName)) {
-                                // 文件名已与标题一致，无需再改，默认不勾选
-                                status = ST_UNCHANGED;
-                                checked = false;
-                            } else {
-                                status = ST_PENDING;
-                                checked = true;
-                            }
-                        } else {
-                            newName = "(无法提取标题)";
-                            status = ST_SKIPPED;
+                for (File pdfFile : files) {
+                    String title = Main.GetTitleOfPDF(pdfFile.getAbsolutePath());
+                    String newName;
+                    String status;
+                    boolean checked;
+                    if (isRenameable(title)) {
+                        newName = title + ".pdf";
+                        if (pdfFile.getName().equalsIgnoreCase(newName)) {
+                            // 文件名已与标题一致，无需再改，默认不勾选
+                            status = ST_UNCHANGED;
                             checked = false;
+                        } else {
+                            status = ST_PENDING;
+                            checked = true;
                         }
-                        publish(new Object[]{checked, pdfFile.getName(), newName, status});
+                    } else {
+                        newName = "(无法提取标题)";
+                        status = ST_SKIPPED;
+                        checked = false;
                     }
+                    publish(new Object[]{checked, pdfFile.getName(), newName, status});
+                    scanned.add(pdfFile);
                 }
                 return null;
             }
@@ -431,12 +651,15 @@ public class GuiMain extends JFrame {
 
             @Override
             protected void done() {
-                pdfFiles.addAll(found);
+                pdfFiles.addAll(scanned);
                 setWorking(false);
                 if (pdfFiles.isEmpty()) {
-                    setStatus("该文件夹下没有找到 PDF 文件", ERR);
+                    setStatus("没有找到 PDF 文件", ERR);
                 } else {
                     updateStatusCount();
+                }
+                if (onDone != null) {
+                    onDone.run();
                 }
             }
         }.execute();
@@ -532,11 +755,13 @@ public class GuiMain extends JFrame {
     }
 
     private void setWorking(boolean working) {
+        processing = working;
         progressBar.setVisible(working);
         progressBar.setIndeterminate(false);
         progressBar.setValue(0);
         scanBtn.setEnabled(!working && !selectedDir.isEmpty());
         selectBtn.setEnabled(!working);
+        addFilesBtn.setEnabled(!working);
         renameBtn.setEnabled(!working && !pdfFiles.isEmpty());
         selectAllBtn.setEnabled(!working && !pdfFiles.isEmpty());
         deselectAllBtn.setEnabled(!working && !pdfFiles.isEmpty());
@@ -547,6 +772,13 @@ public class GuiMain extends JFrame {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         } catch (Exception ignored) {}
 
-        SwingUtilities.invokeLater(() -> new GuiMain().setVisible(true));
+        final List<String> paths = new ArrayList<>(Arrays.asList(args));
+        SwingUtilities.invokeLater(() -> {
+            GuiMain gui = new GuiMain();
+            gui.setVisible(true);
+            if (!paths.isEmpty()) {
+                gui.openPaths(paths);
+            }
+        });
     }
 }
