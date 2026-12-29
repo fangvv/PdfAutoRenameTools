@@ -1,5 +1,7 @@
 # PdfAutoRenameTools
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+
 English README | [中文说明](README.md)
 
 > **Are you still renaming downloaded research paper PDFs one by one by hand?**
